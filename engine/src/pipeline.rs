@@ -95,6 +95,12 @@ fn options_text(info: &SourceInfo) -> String {
     s
 }
 
+/// The version of the results, as part of the comparison id: to be raised
+/// when the same files under the same conditions may compare differently. Not
+/// the version of the app: with that, an update lost sight of every review
+/// state saved before. (It is the version of the app that last wrote its own.)
+const RESULTS_VERSION: &str = "1.0.1";
+
 /// Identifies the inputs and the comparison rules. Review states belong to
 /// (comparison id, key), never to a display row number. Waits for the
 /// background SHA-256 of both files; `None` if hashing was cancelled.
@@ -103,7 +109,7 @@ pub fn comparison_id(cmp: &Comparison) -> Option<String> {
     let (right_sha, _) = cmp.right.wait_sha256()?;
     let mut h = Sha256::new();
     let opts = |t: &Table| options_text(&t.info);
-    h.update(format!("cdr-engine {}\n", env!("CARGO_PKG_VERSION")));
+    h.update(format!("cdr-engine {RESULTS_VERSION}\n"));
     h.update(format!("left {left_sha} {}\n", opts(&cmp.left)));
     h.update(format!("right {right_sha} {}\n", opts(&cmp.right)));
     for p in &cmp.mapping.pairs {
@@ -199,6 +205,17 @@ mod tests {
             options_text(&t(LoadOptions { quoted: false, ..fixed }).info),
             "Utf8||true|fixed [2] Chars trim=true"
         );
+    }
+
+    #[test]
+    fn the_comparison_id_is_the_one_version_1_0_1_gave() {
+        let t = |text: &str| Table::from_bytes("t.csv", text.as_bytes().to_vec(), &LoadOptions::default()).unwrap();
+        let (cancel, progress) = (CancelToken::default(), Progress::default());
+        let (l, r) = (t("id,v\n1,a\n2,b\n"), t("id,v\n1,a\n2,c\n"));
+        let cmp = compare_tables(l, r, &["id".into()], &[], TrimRule::None, &cancel, &progress).unwrap();
+        // Written by 1.0.1 for these files: its review states are found by it.
+        let id = "fb7959a23702d77eb5a595da074e8fbc2535766649c218a3303ca02276c06dc9";
+        assert_eq!(comparison_id(&cmp).unwrap(), id);
     }
 
     #[test]

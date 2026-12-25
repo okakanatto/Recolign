@@ -13,6 +13,7 @@ pub mod error;
 pub mod export;
 pub mod fixed;
 pub mod groups;
+pub mod key_guess;
 pub mod pattern;
 pub mod pipeline;
 pub mod preview;

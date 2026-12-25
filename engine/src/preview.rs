@@ -4,7 +4,7 @@
 //! is validated when the comparison starts.
 
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -319,7 +319,8 @@ fn key_issues(t: &Table) -> Vec<Option<KeyIssue>> {
     issues
 }
 
-pub fn preview(path: &Path, options: Option<LoadOptions>, max_rows: usize) -> Result<Preview, LoadError> {
+/// The first `PREVIEW_BYTES` of a file, and whether that is all of it.
+fn read_prefix(path: &Path) -> Result<(Vec<u8>, bool, Metadata), LoadError> {
     let io = |source| LoadError::Io { path: path.to_path_buf(), source };
     let meta = std::fs::metadata(path).map_err(io)?;
     if !meta.is_file() {
@@ -329,21 +330,22 @@ pub fn preview(path: &Path, options: Option<LoadOptions>, max_rows: usize) -> Re
     File::open(path).map_err(io)?.take(PREVIEW_BYTES as u64 + 1).read_to_end(&mut prefix).map_err(io)?;
     let complete = prefix.len() <= PREVIEW_BYTES;
     prefix.truncate(PREVIEW_BYTES);
-    let suggested_encoding = guess_encoding(&prefix, complete);
-    let encoding = options.as_ref().map(|o| o.encoding).or(suggested_encoding).unwrap_or(TextEncoding::Utf8);
-    let suggested_delimiter = guess_delimiter(&text_for_guessing(&prefix, encoding));
-    if !complete {
-        cut_after_last_line(&mut prefix, encoding);
-    }
-    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let chosen = options.is_some();
-    let mut options = options.unwrap_or(LoadOptions {
-        encoding,
-        delimiter: suggested_delimiter,
-        has_header: true,
-        ..LoadOptions::default()
-    });
-    let mut table = Table::from_bytes(&name, prefix.clone(), &options);
+    Ok((prefix, complete, meta))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Reads the start of a file (`prefix`, cut after a whole line). Also
+/// whether a quote stays open for so long that it is taken for a stray one.
+fn table_of_start(
+    name: &str,
+    prefix: &mut Vec<u8>,
+    complete: bool,
+    options: &LoadOptions,
+) -> (Result<Table, LoadError>, bool) {
+    let mut table = Table::from_bytes(name, prefix.clone(), options);
     // The end of a partial read may fall inside a quoted value with line
     // breaks: read up to the line where that record starts instead. Once,
     // at the start of the record: cutting back one value at a time read the
@@ -351,12 +353,43 @@ pub fn preview(path: &Path, options: Option<LoadOptions>, max_rows: usize) -> Re
     // values with line breaks.
     let mut stray_quote = false;
     if let Err(LoadError::Csv { kind: CsvErrorKind::UnclosedQuote, line, record_line, .. }) = table {
-        stray_quote = prefix.len() - line_start(&prefix, line, options.encoding) > LONGEST_QUOTED_VALUE;
+        stray_quote = prefix.len() - line_start(prefix, line, options.encoding) > LONGEST_QUOTED_VALUE;
         if !complete && record_line > 1 && !stray_quote {
-            prefix.truncate(line_start(&prefix, record_line, options.encoding));
-            table = Table::from_bytes(&name, prefix.clone(), &options);
+            prefix.truncate(line_start(prefix, record_line, options.encoding));
+            table = Table::from_bytes(name, prefix.clone(), options);
         }
     }
+    (table, stray_quote)
+}
+
+/// The records at the start of a file, as the preview made with the same
+/// options reads them, and whether they are all of the file.
+pub(crate) fn read_start(path: &Path, options: &LoadOptions) -> Result<(Table, bool), LoadError> {
+    let (mut prefix, complete, _) = read_prefix(path)?;
+    if !complete {
+        cut_after_last_line(&mut prefix, options.encoding);
+    }
+    let (table, _) = table_of_start(&file_name(path), &mut prefix, complete, options);
+    Ok((table?, complete))
+}
+
+pub fn preview(path: &Path, options: Option<LoadOptions>, max_rows: usize) -> Result<Preview, LoadError> {
+    let (mut prefix, complete, meta) = read_prefix(path)?;
+    let suggested_encoding = guess_encoding(&prefix, complete);
+    let encoding = options.as_ref().map(|o| o.encoding).or(suggested_encoding).unwrap_or(TextEncoding::Utf8);
+    let suggested_delimiter = guess_delimiter(&text_for_guessing(&prefix, encoding));
+    if !complete {
+        cut_after_last_line(&mut prefix, encoding);
+    }
+    let name = file_name(path);
+    let chosen = options.is_some();
+    let mut options = options.unwrap_or(LoadOptions {
+        encoding,
+        delimiter: suggested_delimiter,
+        has_header: true,
+        ..LoadOptions::default()
+    });
+    let (mut table, stray_quote) = table_of_start(&name, &mut prefix, complete, &options);
     // A quote error in a file nobody set options for yet: if it reads with
     // `"` as an ordinary character, suggest that. (Not for a value cut off
     // by a partial read: that is no sign of a file without quotes.)

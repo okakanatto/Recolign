@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
+use cdr_engine::key_guess::guess_key;
 use cdr_engine::pattern::aggregate;
-use cdr_engine::pipeline::{comparison_id, run, CompareRequest};
+use cdr_engine::pipeline::{comparison_id, run, CompareRequest, SideInput};
 use cdr_engine::preview::preview;
 use cdr_engine::view::{slots, Order};
 use cdr_engine::{sysmem, CancelToken, CompareError, LoadOptions, Progress, Table};
@@ -32,6 +33,12 @@ struct PreviewReq {
 struct MemoryReq {
     left: PathBuf,
     right: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct GuessKeyReq {
+    left: SideInput,
+    right: SideInput,
 }
 
 /// Memory a comparison is expected to need, from the file sizes and the
@@ -190,6 +197,14 @@ impl Service {
         let q: PreviewReq = parse(args)?;
         let p = preview(&q.path, q.options, 20).map_err(|e| bad(e.to_string()))?;
         Ok(serde_json::to_value(p).unwrap())
+    }
+
+    /// The key guessed from the starts of both files, read with the options
+    /// of their previews; no names when nothing there looks like a key.
+    pub(crate) fn guess_key(&self, args: &Value) -> Reply {
+        let q: GuessKeyReq = parse(args)?;
+        let keys = guess_key(&q.left, &q.right).map_err(|e| bad(e.to_string()))?;
+        Ok(json!({ "keys": keys }))
     }
 
     pub(crate) fn memory_check_cmd(&self, args: &Value) -> Reply {

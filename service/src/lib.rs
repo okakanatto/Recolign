@@ -113,6 +113,7 @@ impl Service {
             }
             // Comparing
             "preview" => self.preview_file(args),
+            "guess_key" => self.guess_key(args),
             "memory_check" => self.memory_check_cmd(args),
             "compare" => {
                 self.start(api::parse(args)?);

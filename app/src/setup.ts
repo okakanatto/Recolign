@@ -46,6 +46,9 @@ export class SetupScreen {
   /** The keys are the user's, or a previous comparison's; until then they
    *  are guessed from the files and follow them. */
   private keysChosen = false;
+  /** The last guess of the keys asked for, and the readings of the files it
+   *  is for. `keys` is null until the answer comes. */
+  private guess: { left: Preview; right: Preview; keys: string[] | null } | null = null;
   private keyTitle: HTMLElement;
   /** Why the columns or the keys chosen cannot be compared, found before comparing. */
   private keyProblem: HTMLElement;
@@ -553,14 +556,14 @@ export class SetupScreen {
       return;
     }
     if (!this.keysChosen) {
-      // No key chosen yet: a column whose values are all filled and different in both files.
-      const guess = this.guessKey(c.names);
-      this.keys = guess ? [guess] : [];
-      sel.keys = this.keys;
-      if (guess) {
+      // No key chosen yet: the one guessed from the values of both files.
+      this.keys = this.guessKeys();
+      sel.keys = this.selection(c.names).keys;
+      if (sel.keys.length) {
         this.keyTitle.textContent = 'キー（推定）';
         this.keyTitle.title =
-          '左右のファイルの読み込んだ範囲で、値がすべて埋まっていて重複しない列を選びました。違うときは選び直してください。';
+          '左右のファイルの読み込んだ範囲で、値がすべて埋まっていて重複せず、左右のレコードがよく対応する列を選びました。\n' +
+          '1つの列で区別できないときは、列の組み合わせを選びます。違うときは選び直してください。';
       }
     }
 
@@ -569,8 +572,9 @@ export class SetupScreen {
         const i = sel.keys.indexOf(n);
         const b = button('', () => {
           // A choice made now replaces keys of columns not there, and a
-          // guess: another column is not added to it.
-          const base = this.keysChosen ? sel.keys : sel.keys.filter((k) => k === n);
+          // guess: another column is not added to it. Pressing a column of
+          // the guess takes off that one.
+          const base = this.keysChosen || i >= 0 ? sel.keys : [];
           this.keysChosen = true;
           this.keys = base.filter((k) => k !== n);
           if (i < 0) {
@@ -619,24 +623,28 @@ export class SetupScreen {
     this.updateGo();
   }
 
-  /** A key: the first column, in the left file's order, whose values are all
-   *  filled and different in what both files show; one named like a key
-   *  (番号, コード, ID…) first. */
-  private guessKey(names: string[]): string | null {
-    const at = SIDES.map((s) => {
-      const p = this.sides[s]!.shown!;
-      return { p, col: new Map(p.headers.map((h, i) => [h, i])) };
-    });
-    const fine = (n: string) =>
-      at.every(({ p, col }) => {
-        const i = col.get(n);
-        return i !== undefined && p.rows.length > 0 && p.key_issues[i] === null;
+  /** The keys guessed for the files as they are read now. Asks for them if
+   *  that is not done yet, and draws the columns again with the answer;
+   *  until then the keys stay as they are, and nothing can be compared. */
+  private guessKeys(): string[] {
+    const { left: l, right: r } = this.sides;
+    const [left, right] = [l!.shown!, r!.shown!];
+    if (this.guess?.left === left && this.guess.right === right) return this.guess.keys ?? this.keys;
+    // Files being read again are guessed for once they are read.
+    if (l!.reading || r!.reading) return this.keys;
+    const guess: { left: Preview; right: Preview; keys: string[] | null } = { left, right, keys: null };
+    this.guess = guess;
+    const input = (p: Preview): SideInput => ({ path: p.path, options: p.options });
+    this.api
+      .call<{ keys: string[] }>('guess_key', { left: input(left), right: input(right) })
+      .then((a) => a.keys)
+      .catch(() => [])
+      .then((keys) => {
+        guess.keys = keys;
+        // Not for other files, nor over a key chosen meanwhile.
+        if (this.guess === guess && !this.keysChosen) this.renderColumns();
       });
-    const candidates = names.filter(fine);
-    // 社員ID, user_id, No., ＩＤ: an id at the end of the name, not inside a word (userid is not one).
-    const named = /番号|コード|ｺｰﾄﾞ|キー|ＩＤ|Ｎｏ|(^|[^a-z])(id|no\.?|code|key|cd)$/i;
-    const contact = /電話|携帯|ＦＡＸ|FAX|郵便|口座|phone|e-?mail|zip/i; // numbers, but not of the record
-    return candidates.find((n) => named.test(n) && !contact.test(n)) ?? candidates[0] ?? null;
+    return this.keys;
   }
 
   /** Column names that keep the columns from being paired: none in common,
@@ -712,6 +720,7 @@ export class SetupScreen {
     const c = this.common();
     if (c && this.columnProblem(c.names)) return '列名を直してください。';
     const keys = c ? this.selection(c.names).keys : [];
+    if (!this.keysChosen && this.guess && !this.guess.keys) return '読み込んでいます…';
     if (!keys.length) return 'キーにする列を選んでください。';
     if (this.keyIssue(keys)) return 'キーにする列を選び直してください。';
     return null;

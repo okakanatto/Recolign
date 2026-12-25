@@ -540,15 +540,24 @@ export class CompareScreen implements PaneHost {
     const s = this.summary;
     const c = el('div', 'cond');
     const k = el('span', '', `キー ${s.keys.join(' + ')}`);
-    k.title = [
-      '左右のレコードを対応づけた列です。',
-      s.left_only.length ? `左だけにある列：${s.left_only.join('、')}` : '',
-      s.right_only.length ? `右だけにある列：${s.right_only.join('、')}` : '',
-      s.left_only.length || s.right_only.length ? '片側だけの列は、値を比べずに表示だけします。' : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    k.title = '左右のレコードを対応づけた列です。';
     c.append(k);
+    const alone = s.left_only.length + s.right_only.length;
+    if (alone) {
+      // Differences there are not counted: said in view, not only in a tooltip.
+      const x = el('span', 'onesided', `未比較の列 ${fmt(alone)}`);
+      // In 「」, so that names differing only by a space at the end look different.
+      const list = (names: string[]) => names.map((n) => `「${n}」`).join('、');
+      x.title = [
+        '片方のファイルにしかないため、値を比べていない列です。',
+        s.left_only.length ? `左だけにある列：${list(s.left_only)}` : '',
+        s.right_only.length ? `右だけにある列：${list(s.right_only)}` : '',
+        '同じ内容の列なら、ファイルの列名を左右でそろえると比べられます。',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      c.append(x);
+    }
     if (s.excluded.length) {
       const x = el('span', 'muted', `比較しない列 ${s.excluded.length}`);
       x.title = '値が違っても変更として数えない列：\n' + s.excluded.join('\n');
