@@ -268,7 +268,8 @@ INSTRUMENT = r'''(() => {
     if (cmd === 'memory_check') F.compares.push({ snap: F.snap(), paths: JSON.parse(init.body) });
     const entry = cmd === 'compare' ? F.compares[F.compares.length - 1] : null;
     if (entry) entry.body = JSON.parse(init.body);
-    const reading = cmd === 'preview';
+    // Reading a file, and guessing the key from both once they are read.
+    const reading = cmd === 'preview' || cmd === 'guess_key';
     const delay = F.delay;
     if (reading) F.pending++;
     let r;
@@ -481,8 +482,8 @@ def check_step(st: dict, b: dict, a: dict, toasts: list[str], files: dict[str, P
     elif op == 'key':
         n = st['name']
         if b['keyGuessed']:
-            # A guess is replaced by the column pressed, or taken off by pressing it.
-            if a['keys'] != ([] if n in b['keys'] else [n]):
+            # A guess is replaced by the column pressed; pressing a column of it takes that one off.
+            if a['keys'] != ([k for k in b['keys'] if k != n] if n in b['keys'] else [n]):
                 fail('post:key', f'keys (guessed) {b["keys"]} -> {a["keys"]}')
         elif (n in b['keys']) == (n in a['keys']) or set(b['keys']) ^ set(a['keys']) != {n}:
             fail('post:key', f'keys {b["keys"]} -> {a["keys"]}')

@@ -101,9 +101,15 @@ def on_dialog(d) -> None:
         d.dismiss()
 
 
+def key_guessed(page: Page) -> None:
+    """Waits until both files are read and the key is guessed from them."""
+    page.wait_for_function("!document.getElementById('compareHint').textContent.startsWith('読み込んでいます')")
+
+
 def choose_key(page: Page, name: str) -> None:
     """Makes `name` the key chosen by hand (a guessed key is pressed already:
     pressing it takes it off, pressing again chooses it)."""
+    key_guessed(page)
     chip = page.locator(f'.chip[data-name="{name}"]').first
     if chip.get_attribute('aria-pressed') == 'true':
         chip.click()
@@ -125,6 +131,7 @@ def setup_flow(page: Page, url: str) -> None:
     chips = page.locator('.block .chips').first.locator('.chip')
     check('setup: common columns offered as keys', chips.count() == 10, str(chips.count()))
     pressed = lambda: [c.get_attribute('data-name') for c in chips.all() if c.get_attribute('aria-pressed') == 'true']
+    key_guessed(page)
     check('setup: the key is guessed from the files', pressed() == ['社員番号'] and '推定' in page.inner_text('.block h2')
           and not page.is_disabled('#compareBtn'), str(pressed()))
     page.locator('.chip[data-name="氏名"]').first.click()
@@ -530,6 +537,7 @@ def failure_tests(page: Page, url: str, tmp: Path) -> None:
     page.wait_for_selector('.card[data-side=left] .pv')
     page.locator('.card').nth(1).locator('button', has_text='ファイルを選ぶ').click()
     page.wait_for_selector('.card[data-side=right] .pv')
+    key_guessed(page)
     check('a column with repeated values is not guessed as the key',
           page.get_attribute('.chip[data-name="name"]', 'aria-pressed') == 'true')
     choose_key(page, 'id')
@@ -913,6 +921,7 @@ def headerless_test(page: Page, url: str, tmp: Path) -> None:
     check('headerless: a first line of data is not taken for column names',
           not card.locator('label.check', has_text='1行目は列名').locator('input').is_checked()
           and card.locator('.pv th').all_inner_texts() == ['列1', '列2', '列3', '列4'])
+    key_guessed(page)
     check('headerless: the key is guessed among the numbered columns',
           page.get_attribute('.chip[data-name="列1"]', 'aria-pressed') == 'true' and not page.is_disabled('#compareBtn'))
     # The × takes a file off; the side is as before choosing.
@@ -1062,6 +1071,7 @@ def key_guess_and_vanished_file_test(page: Page, url: str, tmp: Path) -> None:
         answers.append(str(f))
         page.locator('.card').nth(i).locator('button', has_text='ファイルを選ぶ').click()
         page.wait_for_selector(f'.card[data-side={("left", "right")[i]}] .pv')
+    key_guessed(page)
     check('a column named like 社員ID is guessed as the key before 氏名',
           page.get_attribute('.chip[data-name="社員ID"]', 'aria-pressed') == 'true'
           and page.get_attribute('.chip[data-name="氏名"]', 'aria-pressed') == 'false')
@@ -1071,6 +1081,87 @@ def key_guess_and_vanished_file_test(page: Page, url: str, tmp: Path) -> None:
     reason, fix = page.inner_text('main.failed .reason'), page.inner_text('main.failed .fix')
     check('a file gone before comparing: the reason is not cut inside its brackets',
           reason.endswith('）。') and 'ファイルを読めません（' in reason and fix == 'パスとアクセス権を確認してください。', f'{reason!r} / {fix!r}')
+
+
+def one_sided_columns_test(page: Page, url: str, tmp: Path) -> None:
+    """A column whose name differs between the files (here by a space at the
+    end) is not compared: the comparison screen says so without a tooltip."""
+    old, new = tmp / 'cols_old.csv', tmp / 'cols_new.csv'
+    note = page.locator('.cond .onesided')
+
+    def compare(left: str, right: str) -> dict:
+        old.write_text(left, encoding='utf-8')
+        new.write_text(right, encoding='utf-8')
+        api(page, 'reset')
+        page.reload()
+        page.wait_for_selector('main.setup')
+        for i, f in enumerate((old, new)):
+            answers.append(str(f))
+            page.locator('.card').nth(i).locator('button', has_text='ファイルを選ぶ').click()
+            page.wait_for_selector(f'.card[data-side={("left", "right")[i]}] .pv')
+        page.wait_for_function("!document.getElementById('compareBtn').disabled")
+        page.click('#compareBtn')
+        page.wait_for_function('window.__cdr && window.__cdr.ready', timeout=30000)
+        idle(page)
+        return page.evaluate('__cdr.state.summary.counts')
+
+    page.goto(url)
+    c = compare('社員番号,部署,給与\n1,営業,100\n2,人事,200\n', '社員番号,部署,給与 \n1,総務,100\n2,人事,999\n')
+    check('one-sided columns: their values are not compared', (c['changed'], c['same']) == (1, 1), str(c))
+    shown = note.count() == 1 and note.is_visible()
+    check('one-sided columns: the number not compared is in view', shown and note.inner_text() == '未比較の列 2',
+          note.inner_text() if shown else 'not shown')
+    title = note.get_attribute('title') if shown else ''
+    check('one-sided columns: the tooltip tells the names apart',
+          '左だけにある列：「給与」\n' in title and '右だけにある列：「給与 」\n' in title, repr(title))
+    c = compare('社員番号,部署,給与\n1,営業,100\n2,人事,200\n', '社員番号,給与,部署\n1,100,総務\n2,999,人事\n')
+    check('one-sided columns: nothing is said when both files have the same columns', c['changed'] == 2 and note.count() == 0, str(c))
+
+
+def key_guess_by_values_test(page: Page, url: str, tmp: Path) -> None:
+    """The key guessed pairs the records of both files: columns together when
+    one cannot tell them apart, and not a row number or a time of update."""
+    old, new = tmp / 'guess_old.csv', tmp / 'guess_new.csv'
+    chips = page.locator('.block .chips').first.locator('.chip')
+    pressed = lambda: [c.get_attribute('data-name') for c in chips.all() if c.get_attribute('aria-pressed') == 'true']
+    heading = lambda: page.locator('.block h2', has_text='キー').inner_text()
+
+    def choose(left: list[list[str]], right: list[list[str]]) -> None:
+        for f, rows in ((old, left), (new, right)):
+            f.write_text(''.join(','.join(r) + '\n' for r in rows), encoding='utf-8')
+        page.goto('about:blank')
+        page.goto(url)
+        page.wait_for_selector('main.setup')
+        for i, f in enumerate((old, new)):
+            answers.append(str(f))
+            page.locator('.card').nth(i).locator('button', has_text='ファイルを選ぶ').click()
+            page.wait_for_selector(f'.card[data-side={("left", "right")[i]}] .pv')
+        key_guessed(page)
+
+    # Two records for each person, written again a month later with one change.
+    head = ['社員番号', '氏名', '発令日', '部署', '更新日時']
+    people = [(f'{n:03d}', f'氏名{n}') for n in range(1, 21)]
+    record = lambda n, name, k, dept, month: [n, name, f'202{k}-04-01', dept, f'2026-{month}-01 09:{n[1:]}:{k:02d}']
+    left = [record(n, name, k, '営業', '04') for n, name in people for k in (4, 5)]
+    right = [record(n, name, k, '人事' if (n, k) == ('003', 5) else '営業', '05') for n, name in people for k in (4, 5)]
+    choose([head, *left], [head, *right])
+    check('key guess: columns together when one cannot tell the records apart',
+          pressed() == ['社員番号', '発令日'] and '推定' in heading() and not page.is_disabled('#compareBtn'), str(pressed()))
+    page.locator('.chip[data-name="発令日"]').first.click()
+    check('key guess: pressing a column of the guess takes that one off', pressed() == ['社員番号'] and '推定' not in heading(), str(pressed()))
+    page.locator('.chip[data-name="発令日"]').first.click()
+    page.click('#compareBtn')
+    page.wait_for_function('window.__cdr && window.__cdr.ready', timeout=30000)
+    s = page.evaluate('__cdr.state.summary')
+    check('key guess: the records are paired by both columns', s['keys'] == ['社員番号', '発令日']
+          and (s['counts']['added'], s['counts']['deleted']) == (0, 0), str(s['counts']))
+    api(page, 'reset')
+
+    # A row number: one person added at the top moves every number after it.
+    staff = [[n, name, '営業'] for n, name in people]
+    numbered = lambda rows: [['No', '社員番号', '氏名', '部署'], *([str(i + 1), *r] for i, r in enumerate(rows))]
+    choose(numbered(staff), numbered([['900', '新人', '人事'], *staff]))
+    check('key guess: a row number is not taken for the key', pressed() == ['社員番号'], str(pressed()))
 
 
 def startup_test(page: Page, url: str, tmp: Path) -> None:
@@ -1152,6 +1243,8 @@ def main() -> int:
             ('headerless', headerless_test, []),
             ('keys', spreadsheet_keys_test, []),
             ('key guess', key_guess_and_vanished_file_test, []),
+            ('key guess by values', key_guess_by_values_test, []),
+            ('one-sided columns', one_sided_columns_test, []),
         ):
             h = Harness(a.harness, args)
             ctx = browser.new_context(viewport={'width': 1366, 'height': 768}, bypass_csp=True)

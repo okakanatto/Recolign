@@ -36,6 +36,16 @@ fn request(keys: &[&str]) -> Value {
 }
 
 #[test]
+fn the_key_is_guessed_from_both_files() {
+    let s = Arc::new(Service::new());
+    let mut files = request(&[]);
+    assert_eq!(ok(&s, "guess_key", files.clone())["keys"], json!(["社員番号"]));
+    // A file that is gone is an error, not a guess.
+    files["right"]["path"] = json!(sample("gone.csv"));
+    assert_eq!(s.handle("guess_key", &files).unwrap_err().status, 400);
+}
+
+#[test]
 fn preview_compare_view_and_copy() {
     let s = Arc::new(Service::new());
     let p = ok(&s, "preview", json!({ "path": sample("before.csv") }));

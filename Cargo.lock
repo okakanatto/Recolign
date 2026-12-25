@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "cdr-cli"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "cdr-engine",
  "serde",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "cdr-desktop"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "arboard",
  "cdr-service",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "cdr-engine"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ahash",
  "csv",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "cdr-harness"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ahash",
  "cdr-engine",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "cdr-service"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "cdr-engine",
  "encoding_rs",
