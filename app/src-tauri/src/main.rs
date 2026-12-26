@@ -8,12 +8,15 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod webview_env;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cdr_service::Service;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 fn error(msg: impl Into<String>) -> Value {
@@ -246,6 +249,38 @@ fn set_zoom(window: WebviewWindow, factor: f64) -> Result<(), String> {
     window.set_zoom(factor.clamp(0.25, 5.0)).map_err(|e| e.to_string())
 }
 
+/// Makes the window tauri.conf.json describes. On Windows it gets an
+/// environment that never sends crash reports (`webview_env`). When that, or
+/// the window with it, cannot be made, the reason goes to the crash log and
+/// the window is made the usual way, as in the versions before: better than
+/// an app that does not start.
+fn open_window(app: &tauri::App) -> tauri::Result<()> {
+    let config = &app.config().app.windows[0];
+    #[cfg(windows)]
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        let own = dir.join(webview_env::DIR);
+        // Versions up to 1.1.0 kept WebView2's data in `dir` itself.
+        for d in [&own, &dir] {
+            cdr_service::crash::remove_webview_records(d);
+        }
+        let args = config.additional_browser_args.as_deref().unwrap_or_default();
+        let reason = match webview_env::create(&own, args) {
+            Err(e) => format!("{e:?}"),
+            Ok(env) => match WebviewWindowBuilder::from_config(app.handle(), config)
+                .and_then(|w| w.data_directory(own).with_environment(env).build())
+            {
+                Ok(_) => return Ok(()),
+                Err(e) => format!("{e:?}"),
+            },
+        };
+        cdr_service::crash::log_screen_error(&format!(
+            "WebView2 did not start with its crash reports kept on this PC, so it is started the usual way: {reason}"
+        ));
+    }
+    WebviewWindowBuilder::from_config(app.handle(), config)?.build()?;
+    Ok(())
+}
+
 fn main() {
     #[cfg(windows)]
     load_system_libraries();
@@ -263,6 +298,10 @@ fn main() {
                 Err(_) => Service::new(),
             };
             app.manage(Arc::new(service));
+            // An error returned from here would end the app without a word.
+            if let Err(e) = open_window(app) {
+                end_without_window(&e);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -294,17 +333,20 @@ fn main() {
             }
             _ => {}
         }),
-        Err(e) => {
-            // Most often: the WebView2 runtime is missing or blocked.
-            let msg = format!(
-                "画面を表示できませんでした。\n\n{e}\n\n\
-                 Microsoft Edge WebView2 ランタイムが必要です。Windows 10/11 には通常含まれています。\
-                 見つからない場合は、システム管理者にWebView2ランタイムの導入を依頼してください。"
-            );
-            show_startup_error(&msg);
-            std::process::exit(1);
-        }
+        Err(e) => end_without_window(&e),
     }
+}
+
+/// Says why there is no window, and ends the app.
+fn end_without_window(e: &tauri::Error) -> ! {
+    // Most often: the WebView2 runtime is missing or blocked.
+    let msg = format!(
+        "画面を表示できませんでした。\n\n{e}\n\n\
+         Microsoft Edge WebView2 ランタイムが必要です。Windows 10/11 には通常含まれています。\
+         見つからない場合は、システム管理者にWebView2ランタイムの導入を依頼してください。"
+    );
+    show_startup_error(&msg);
+    std::process::exit(1);
 }
 
 /// DLLs loaded by name while the app runs, which `/DEPENDENTLOADFLAG`

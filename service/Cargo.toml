@@ -8,8 +8,8 @@ version.workspace = true
 
 [dependencies]
 cdr-engine = { path = "../engine" }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 
 [dev-dependencies]
 encoding_rs = "0.8.42"

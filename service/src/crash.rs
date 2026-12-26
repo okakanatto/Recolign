@@ -54,14 +54,35 @@ fn append(file: &Path, data: &[u8]) {
     }
 }
 
-/// Writes an error the screen caught (a bug in the page's code) to the
-/// same log. Long texts are cut. The page sends the kind of error and where
-/// it happened, not its message.
+/// Writes an error the screen caught (a bug in the page's code), or one in
+/// making the screen, to the same log. Long texts are cut. The page sends
+/// the kind of error and where it happened, not its message.
 pub fn log_screen_error(text: &str) {
     if let Some(file) = log_file() {
         let text: String = text.chars().take(4000).collect();
         append(file, format!("---- {} UTC, Recolign {}, screen\n{text}\n", utc_now(), version()).as_bytes());
     }
+}
+
+/// Removes the dumps WebView2 left below `dir` when one of its processes
+/// crashed, and returns how many entries were removed. They hold memory of
+/// the screens, so values of the compared files can be in them. WebView2 has
+/// no documented way not to write them: from a crash until the app is
+/// started again (which calls this), they are on the disk.
+pub fn remove_webview_records(dir: &Path) -> usize {
+    let mut removed = 0;
+    for kind in ["reports", "attachments"] {
+        let Ok(entries) = std::fs::read_dir(dir.join("EBWebView").join("Crashpad").join(kind)) else { continue };
+        for e in entries.flatten() {
+            let gone = if e.file_type().is_ok_and(|t| t.is_dir()) {
+                std::fs::remove_dir_all(e.path())
+            } else {
+                std::fs::remove_file(e.path())
+            };
+            removed += usize::from(gone.is_ok());
+        }
+    }
+    removed
 }
 
 /// The message shown when a bug stopped `what`.
@@ -96,7 +117,28 @@ fn civil(secs: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::civil;
+    use super::{civil, remove_webview_records};
+
+    #[test]
+    fn dumps_of_the_screens_are_removed_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("cdr-webview-records-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(remove_webview_records(&dir), 0, "nothing to do before the first start");
+        let crashpad = dir.join("EBWebView").join("Crashpad");
+        std::fs::create_dir_all(crashpad.join("reports")).unwrap();
+        std::fs::create_dir_all(crashpad.join("attachments").join("1a2b")).unwrap();
+        for f in ["reports/1a2b.dmp", "reports/3c4d.dmp", "attachments/1a2b/values", "settings.dat"] {
+            std::fs::write(crashpad.join(f), "memory of the screens").unwrap();
+        }
+
+        assert_eq!(remove_webview_records(&dir), 3);
+
+        for kind in ["reports", "attachments"] {
+            assert_eq!(std::fs::read_dir(crashpad.join(kind)).unwrap().count(), 0, "{kind} is empty");
+        }
+        assert!(crashpad.join("settings.dat").exists(), "the settings of the crash handler stay");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn times_are_utc_calendar_times() {

@@ -5,6 +5,9 @@
 # it in the list of recent comparisons).
 # Connections to loopback addresses are internal (the screens talk to the
 # app over its own channel); any other remote address fails the check.
+# After a crash WebView2 would send a dump of its memory to Microsoft unless
+# the app keeps it from doing so (app/src-tauri/src/webview_env.rs). Nothing
+# crashes here, so how WebView2 was started is checked for that.
 #
 #   pwsh tools/net_check.ps1 -Exe out/Recolign.exe [-Seconds 20]
 #   pwsh tools/net_check.ps1 -Exe out/Recolign.exe -AppArgs A.csv,B.csv,--key,社員番号 -ExpectRecent B.csv
@@ -54,9 +57,18 @@ while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
 $tree | Format-Table ProcessId, ParentProcessId, Name -AutoSize | Out-String | Write-Host
 # The arguments the app gave the WebView2 browser process.
 $browser = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id) AND Name = 'msedgewebview2.exe'" | Select-Object -First 1
+$wrong = @()
 if ($browser) {
-  $flags = [regex]::Matches($browser.CommandLine, '--(disable|enable|no)-[\w-]+(=\S+)?') | ForEach-Object Value
+  $flags = [regex]::Matches($browser.CommandLine, '--(disable|enable|no|edge-webview-disable)-[\w-]+(=\S+)?') | ForEach-Object Value
   Write-Host "WebView2 started with: $($flags -join ' ')"
+  if ($browser.CommandLine -notlike '*\webview2\EBWebView*') {
+    $wrong += 'The window was not made with the environment of webview_env.rs.'
+  }
+  if ($browser.CommandLine -notlike '*--edge-webview-disable-crash-reporting=1*') {
+    $wrong += 'WebView2 was not told to keep crash reports on this PC.'
+  }
+} else {
+  $wrong += 'The WebView2 browser process was not found.'
 }
 
 $loop = { param($a) $a -eq '0.0.0.0' -or $a -eq '::' -or $a -like '127.*' -or $a -like '::ffff:127.*' -or $a -eq '::1' }
@@ -69,6 +81,7 @@ $udp | Format-Table OwningProcess, LocalAddress, LocalPort -AutoSize | Out-Strin
 
 $outside = @($tcp | Where-Object { -not (& $loop $_.RemoteAddress) })
 Stop-Process -Id $app.Id -Force
+if ($wrong.Count) { throw ($wrong -join ' ') }
 if ($ExpectRecent) {
   $history = Join-Path $env:APPDATA 'io.github.okakanatto.recolign\history.json'
   if (-not (Test-Path $history) -or -not ((Get-Content -Raw -Encoding utf8 $history) -like "*$ExpectRecent*")) {
